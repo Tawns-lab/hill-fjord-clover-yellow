@@ -69,7 +69,7 @@ export function StartGate({ visible, busy, error, onMic, onUpload, onPulse }: St
           </p>
         ) : (
           <p className="mt-4 text-xs text-subtle">
-            Drop an audio file anywhere. Space plays and pauses.
+            Drop an audio file anywhere. Space plays and pauses. Hold V to talk to AURA.
           </p>
         )}
       </div>

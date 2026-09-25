@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import {
   Activity,
   AudioLines,
@@ -9,6 +9,8 @@ import {
   Minimize2,
   Pause,
   Play,
+  Settings2,
+  Sparkles,
   Upload,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -16,6 +18,7 @@ import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/utils";
 import { THEME_LIST } from "@/lib/visualizer/themes";
 import { MODES, type SourceKind, type ThemeId, type VizMode } from "@/lib/visualizer/types";
+import type { AssistantPhase } from "./use-voice-assistant";
 
 type ControlDockProps = {
   hidden: boolean;
@@ -37,6 +40,14 @@ type ControlDockProps = {
   onTheme: (theme: ThemeId) => void;
   onSensitivity: (value: number) => void;
   onFullscreen: () => void;
+  assistantPhase: AssistantPhase;
+  talkSupported: boolean;
+  settingsOpen: boolean;
+  onTalkStart: () => void;
+  onTalkEnd: () => void;
+  onSettings: () => void;
+  /** Reports the dock card's height so captions can sit just above it. */
+  onHeight?: (px: number) => void;
 };
 
 const MODE_ICON = {
@@ -49,13 +60,25 @@ export function ControlDock(props: ControlDockProps) {
   const file = props.source === "file";
   const canTransport = props.source === "file" || props.source === "pulse";
   const showTime = file && props.duration > 0;
+  const shellRef = useRef<HTMLDivElement>(null);
+  const { onHeight } = props;
+
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el || !onHeight || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => onHeight(el.offsetHeight));
+    ro.observe(el);
+    onHeight(el.offsetHeight);
+    return () => ro.disconnect();
+  }, [onHeight]);
 
   return (
     <div
+      ref={shellRef}
       className="dock-shell absolute inset-x-0 bottom-0 z-20 flex justify-center px-3 pb-[max(1rem,env(safe-area-inset-bottom))] pt-4"
       data-hidden={props.hidden ? "true" : "false"}
     >
-      <div className="flex w-full max-w-3xl flex-col gap-1 rounded-2xl bg-surface/95 p-2 shadow-[var(--shadow-border)]">
+      <div className="flex w-full max-w-4xl flex-col gap-1 rounded-2xl bg-surface/95 p-2 shadow-[var(--shadow-border)]">
         {file && props.duration > 0 ? (
           <div className="px-2">
             <Slider
@@ -126,18 +149,38 @@ export function ControlDock(props: ControlDockProps) {
               </Button>
             ) : null}
 
+            <span aria-hidden="true" className="mx-0.5 h-5 w-px shrink-0 bg-fg/10" />
+            <TalkButton
+              phase={props.assistantPhase}
+              supported={props.talkSupported}
+              onStart={props.onTalkStart}
+              onEnd={props.onTalkEnd}
+            />
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Voice assistant settings"
+              aria-expanded={props.settingsOpen}
+              title="Voice assistant settings"
+              data-assistant-settings-toggle=""
+              onClick={props.onSettings}
+              className={cn(props.settingsOpen && "bg-surface-hover text-fg")}
+            >
+              <Settings2 className="size-4" strokeWidth={1.75} />
+            </Button>
+
             <div className="min-w-0 flex-1 px-1">
               <p className="truncate text-sm text-fg">{props.title ?? "No source"}</p>
               {showTime ? (
-                <p className="font-mono text-xs tabular-nums text-subtle">
+                <p className="truncate font-mono text-xs tabular-nums text-subtle">
                   {formatTime(props.currentTime)} / {formatTime(props.duration)}
                 </p>
               ) : props.source === "mic" ? (
-                <p className="text-xs text-subtle">Listening</p>
+                <p className="truncate text-xs text-subtle">Listening</p>
               ) : props.source === "pulse" ? (
-                <p className="text-xs text-subtle">Generated tone</p>
+                <p className="truncate text-xs text-subtle">Generated tone</p>
               ) : (
-                <p className="text-xs text-subtle">Choose a source</p>
+                <p className="truncate text-xs text-subtle">Choose a source</p>
               )}
             </div>
           </div>
@@ -238,6 +281,90 @@ function SourceButton({
     >
       {children}
     </Button>
+  );
+}
+
+const TAP_MS = 320;
+
+/**
+ * Push-to-talk: press and hold to speak, release to send. A quick tap
+ * latches listening on instead (handy on touch screens); tap again to send.
+ */
+function TalkButton({
+  phase,
+  supported,
+  onStart,
+  onEnd,
+}: {
+  phase: AssistantPhase;
+  supported: boolean;
+  onStart: () => void;
+  onEnd: () => void;
+}) {
+  const downAt = useRef(0);
+  const latched = useRef(false);
+  const listening = phase === "listening";
+  const busy = phase === "thinking";
+
+  useEffect(() => {
+    if (!listening) latched.current = false;
+  }, [listening]);
+  const label = !supported
+    ? "Voice input isn't supported in this browser (try Chrome, Edge, or Safari)"
+    : listening
+      ? "Listening… release to send"
+      : "Hold to talk to AURA (V)";
+
+  const release = () => {
+    if (!downAt.current) return;
+    const held = performance.now() - downAt.current;
+    downAt.current = 0;
+    if (held < TAP_MS && !latched.current) {
+      latched.current = true;
+      return;
+    }
+    latched.current = false;
+    onEnd();
+  };
+
+  return (
+    <span title={label} className="inline-flex">
+      <Button
+        variant={listening ? "primary" : "ghost"}
+        size="icon-sm"
+        aria-label={label}
+        aria-pressed={listening}
+        disabled={!supported}
+        data-testid="talk-button"
+        className={cn("touch-none", listening && "talk-live", busy && "animate-pulse")}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          if (latched.current) {
+            latched.current = false;
+            downAt.current = 0;
+            onEnd();
+            return;
+          }
+          downAt.current = performance.now();
+          onStart();
+        }}
+        onPointerUp={release}
+        onPointerCancel={release}
+        onPointerLeave={() => {
+          if (downAt.current && performance.now() - downAt.current >= TAP_MS) release();
+        }}
+        onContextMenu={(e) => e.preventDefault()}
+        onClick={(e) => {
+          // Keyboard activation (Enter) toggles; pointer handled above.
+          if (e.detail !== 0) return;
+          if (listening) onEnd();
+          else onStart();
+        }}
+      >
+        <Sparkles className="size-4" strokeWidth={1.75} />
+      </Button>
+    </span>
   );
 }
 
