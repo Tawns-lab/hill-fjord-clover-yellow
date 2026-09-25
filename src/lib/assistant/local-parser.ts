@@ -1,4 +1,5 @@
 import type { ThemeId, VizMode } from "../visualizer/types.ts";
+import type { FavoritePrefs } from "./memory.ts";
 import {
   clampSensitivity,
   type AppStateSummary,
@@ -75,10 +76,49 @@ function parseSensitivity(t: string, current: number): number | null {
  * Returns a short confirmation and the actions to apply, or a nudge when
  * nothing matched.
  */
-export function parseLocalCommand(transcript: string, state: AppStateSummary): AssistantReply {
+export function parseLocalCommand(
+  transcript: string,
+  state: AppStateSummary,
+  favorites?: FavoritePrefs | null,
+): AssistantReply {
   const t = normalize(transcript);
   const actions: AssistantAction[] = [];
   const said: string[] = [];
+
+  // Remembered preferences from earlier sessions: "my usual", "like last time".
+  if (/\b(usual|last time|my favou?rites?|as before|same as before)\b/.test(t)) {
+    const fav = favorites ?? { mode: null, theme: null, sensitivity: null };
+    const onlyTheme = /\b(theme|colou?rs?|palette)\b/.test(t) && !/\b(mode|view)\b/.test(t);
+    const onlyMode = /\b(mode|view)\b/.test(t) && !/\b(theme|colou?rs?|palette)\b/.test(t);
+    if (fav.mode && !onlyTheme && fav.mode !== state.mode) {
+      actions.push({ type: "setMode", mode: fav.mode });
+      said.push(`${MODE_LABEL[fav.mode]} mode`);
+    }
+    if (fav.theme && !onlyMode && fav.theme !== state.theme) {
+      actions.push({ type: "setTheme", theme: fav.theme });
+      said.push(`${THEME_LABEL[fav.theme]} theme`);
+    }
+    if (
+      fav.sensitivity !== null &&
+      !onlyMode &&
+      !onlyTheme &&
+      Math.abs(fav.sensitivity - state.sensitivity) > 0.001
+    ) {
+      actions.push({ type: "setSensitivity", value: clampSensitivity(fav.sensitivity) });
+      said.push(`sensitivity ${fav.sensitivity.toFixed(1)}`);
+    }
+    if (!fav.mode && !fav.theme && fav.sensitivity === null) {
+      return {
+        reply: "I don't have any saved preferences yet. Pick a mode or theme and I'll remember it.",
+        actions,
+        local: true,
+      };
+    }
+    const sentence = said.length
+      ? `Back to your usual: ${said.join(", ")}.`
+      : "You're already on your usual setup.";
+    return { reply: sentence, actions, local: true };
+  }
 
   if (!t) {
     return { reply: "I didn't hear anything. Hold V and try again.", actions, local: true };

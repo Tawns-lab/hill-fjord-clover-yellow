@@ -78,6 +78,8 @@ describe("buildGrokRequest", () => {
     assert.equal(body.response_format.type, "json_schema");
     assert.equal(body.response_format.json_schema.strict, true);
     assert.deepEqual(body.response_format.json_schema.schema, RESPONSE_SCHEMA);
+    assert.deepEqual(RESPONSE_SCHEMA.required, ["reply", "actions", "remember"]);
+    assert.equal(body.messages.filter((m: { role: string }) => m.role === "system").length, 1);
     assert.equal(body.messages[0].role, "system");
     const last = body.messages.at(-1);
     assert.equal(last.role, "user");
@@ -147,6 +149,19 @@ describe("parseGrokResponse", () => {
       { type: "toggleFullscreen" },
       { type: "pause" },
     ]);
+  });
+
+  it("returns durable lessons from `remember`", () => {
+    const r = parseGrokResponse(
+      completion({
+        reply: "Ember again.",
+        actions: [{ type: "setTheme", theme: "ember" }],
+        remember: ["Likes Ember at night", "", 7, "Prefers short replies", "third"],
+      }),
+    );
+    assert.deepEqual(r.remember, ["Likes Ember at night", "Prefers short replies"]);
+    const none = parseGrokResponse(completion({ reply: "Hi.", actions: [], remember: [] }));
+    assert.equal(none.remember, undefined);
   });
 
   it("accepts fenced JSON and plain text", () => {

@@ -40,6 +40,8 @@ export type AppStateSummary = {
 export type AssistantReply = {
   reply: string;
   actions: AssistantAction[];
+  /** Durable lessons Grok wants kept across sessions. */
+  remember?: string[];
   /** Set when the reply came from the local parser rather than Grok. */
   local?: boolean;
 };

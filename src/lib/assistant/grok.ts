@@ -10,7 +10,8 @@ import {
 } from "./types.ts";
 
 export const XAI_CHAT_URL = "https://api.x.ai/v1/chat/completions";
-export const HISTORY_TURNS = 8;
+/** Verbatim turns sent per request (matches the stored memory window). */
+export const HISTORY_TURNS = 12;
 const TIMEOUT_MS = 25_000;
 
 const MODES: VizMode[] = ["bars", "orbit", "wave"];
@@ -31,6 +32,8 @@ Each request includes the current app state and a summary of the live audio (lev
 - Only return actions that change something; never repeat the current state.
 - If the request is ambiguous or you are unsure, ask one short clarifying question and return no actions.
 - If the user asks about something outside AURA, answer very briefly and steer back.
+- You may be given memory from earlier sessions (preferences, lessons, digests, timestamped turns). Use it for requests like "like last time" or "what did I ask yesterday?".
+- "remember": usually empty. Add 0–2 short, durable lessons only when you learn something worth keeping across sessions (a preference, dislike, tone preference, recurring goal), e.g. "Prefers Ember for late-night listening". Third person, under 15 words, no transient requests.
 - Respond only with the JSON object required by the schema.`;
 
 const actionSchemas = [
@@ -92,8 +95,14 @@ export const RESPONSE_SCHEMA = {
       items: { anyOf: actionSchemas },
       maxItems: 6,
     },
+    remember: {
+      type: "array",
+      description: "0–2 durable lessons about the user to keep across sessions. Usually empty.",
+      items: { type: "string", maxLength: 140 },
+      maxItems: 2,
+    },
   },
-  required: ["reply", "actions"],
+  required: ["reply", "actions", "remember"],
   additionalProperties: false,
 } as const;
 
@@ -140,6 +149,8 @@ export function buildGrokRequest(opts: {
   transcript: string;
   state: AppStateSummary;
   history: ChatTurn[];
+  /** Compact cross-session memory block (see memory.ts), sent as a second system message. */
+  memoryNote?: string;
 }): GrokRequest {
   const model = opts.model.trim();
   const history = opts.history.slice(-HISTORY_TURNS);
@@ -148,6 +159,7 @@ export function buildGrokRequest(opts: {
     model,
     messages: [
       { role: "system", content: SYSTEM_PROMPT },
+      ...(opts.memoryNote ? [{ role: "system", content: opts.memoryNote }] : []),
       ...history.map((t) => ({ role: t.role, content: t.content })),
       { role: "user", content: user },
     ],
@@ -258,7 +270,7 @@ export function parseGrokResponse(body: unknown): AssistantReply {
     // Plain text still makes a usable spoken reply.
     return { reply: content.trim().slice(0, 400), actions: [] };
   }
-  const obj = (parsed ?? {}) as { reply?: unknown; actions?: unknown };
+  const obj = (parsed ?? {}) as { reply?: unknown; actions?: unknown; remember?: unknown };
   const reply = typeof obj.reply === "string" ? obj.reply.trim() : "";
   const actions = Array.isArray(obj.actions)
     ? obj.actions.map(sanitizeAction).filter((a): a is AssistantAction => a !== null)
@@ -266,7 +278,13 @@ export function parseGrokResponse(body: unknown): AssistantReply {
   if (!reply && actions.length === 0) {
     throw new GrokError("bad-response", "Grok's reply didn't match the expected format.");
   }
-  return { reply: reply || "Done.", actions };
+  const remember = Array.isArray(obj.remember)
+    ? obj.remember
+        .filter((r): r is string => typeof r === "string" && r.trim().length > 0)
+        .map((r) => r.trim().slice(0, 140))
+        .slice(0, 2)
+    : [];
+  return { reply: reply || "Done.", actions, ...(remember.length ? { remember } : {}) };
 }
 
 function apiErrorText(body: unknown): string {
@@ -325,6 +343,7 @@ export async function askGrok(opts: {
   transcript: string;
   state: AppStateSummary;
   history: ChatTurn[];
+  memoryNote?: string;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
   timeoutMs?: number;

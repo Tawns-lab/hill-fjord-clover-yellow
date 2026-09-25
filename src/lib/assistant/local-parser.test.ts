@@ -102,6 +102,23 @@ describe("parseLocalCommand", () => {
     assert.match(r.reply, /^Bars mode, Ember theme, sensitivity 2\.4, going fullscreen\.$/);
   });
 
+  it("applies remembered preferences for 'my usual' / 'like last time'", () => {
+    const fav = { mode: "bars" as const, theme: "ember" as const, sensitivity: 1.6 };
+    const r = parseLocalCommand("set it up like last time", base, fav);
+    assert.deepEqual(r.actions, [
+      { type: "setMode", mode: "bars" },
+      { type: "setTheme", theme: "ember" },
+      { type: "setSensitivity", value: 1.6 },
+    ]);
+    assert.match(r.reply, /^Back to your usual: Bars mode, Ember theme, sensitivity 1\.6\.$/);
+    assert.deepEqual(parseLocalCommand("my usual theme", base, fav).actions, [
+      { type: "setTheme", theme: "ember" },
+    ]);
+    const none = parseLocalCommand("my usual", base, null);
+    assert.deepEqual(none.actions, []);
+    assert.match(none.reply, /don't have any saved preferences/);
+  });
+
   it("returns a nudge for unknown input and empty input", () => {
     const r = parse("what's the weather like");
     assert.deepEqual(r.actions, []);
