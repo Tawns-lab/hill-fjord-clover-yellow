@@ -42,11 +42,13 @@ export function AssistantCaption({
                 ? "Thinking"
                 : phase === "speaking"
                   ? "Speaking"
-                  : caption?.tone === "error"
-                    ? "Assistant"
-                    : caption?.via === "local"
-                      ? "Assistant · offline commands"
-                      : "Assistant · Grok"}
+                  : caption?.label
+                    ? caption.label
+                    : caption?.tone === "error"
+                      ? "Assistant"
+                      : caption?.via === "local"
+                        ? "Assistant · offline commands"
+                        : "Assistant · Grok"}
           </span>
         </div>
 

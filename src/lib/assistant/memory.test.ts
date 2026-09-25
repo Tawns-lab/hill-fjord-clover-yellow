@@ -304,3 +304,27 @@ describe("memory in the Grok request", () => {
     assert.ok(req.init.body.length < 9000, `request stays compact (${req.init.body.length} bytes)`);
   });
 });
+
+describe("new action labels in memory", () => {
+  it("round-trips timed / restore actions through stored turns", () => {
+    const mem = recordExchange(emptyMemory(), {
+      user: "frost in 10 minutes then restore",
+      reply: "Scheduled.",
+      actions: [
+        { type: "schedule", delaySeconds: 600, action: { type: "setTheme", theme: "frost" } },
+        { type: "restoreLastSession" },
+      ],
+      at: T0,
+      session: "s1",
+      via: "grok",
+    });
+    assert.deepEqual(mem.turns[1]!.actions, ["schedule@600:setTheme:frost", "restoreLastSession"]);
+    assert.deepEqual(mem.prefs.theme, {}, "a timed change is not a preference until it runs");
+    const ctx = buildMemoryContext(mem, { now: T0 + DAY, session: "s2" });
+    const replay = JSON.parse(ctx.history[1]!.content);
+    assert.deepEqual(replay.actions, [
+      { type: "schedule", delaySeconds: 600, action: { type: "setTheme", theme: "frost" } },
+      { type: "restoreLastSession" },
+    ]);
+  });
+});

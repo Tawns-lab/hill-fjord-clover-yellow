@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Brain, KeyRound, Trash2, Volume2, VolumeX, X } from "lucide-react";
+import { Brain, Clock, KeyRound, Search, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { Lesson, MemoryCounts } from "@/lib/assistant/memory";
+import type { ArchiveKind } from "@/lib/assistant/archive";
+import { stamp, type Lesson, type MemoryCounts } from "@/lib/assistant/memory";
+import type { SearchHit } from "@/lib/assistant/search";
+import type { ScheduledTask } from "@/lib/assistant/tasks";
 import { DEFAULT_GROK_MODEL, maskKey } from "@/lib/assistant/settings";
 import { cn } from "@/lib/utils";
 
@@ -22,7 +25,39 @@ type AssistantSettingsProps = {
   lessons: Lesson[];
   onForgetHistory: () => void;
   onForgetHardship: () => void;
+  archiveCount: number;
+  archiveKind: ArchiveKind | null;
+  scheduled: ScheduledTask[];
+  onCancelTask: (id: string) => void;
+  onSearch: (query: string) => SearchHit[];
+  lastVisitSummary: string | null;
 };
+
+const ARCHIVE_WHERE: Record<ArchiveKind, string> = {
+  indexeddb: "IndexedDB",
+  localStorage: "localStorage (IndexedDB unavailable)",
+  memory: "this tab only (browser storage unavailable)",
+};
+
+function hhmm(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function untilText(dueAt: number, now: number): string {
+  const s = Math.max(0, Math.round((dueAt - now) / 1000));
+  if (s < 60) return `in ${s}s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `in ${m} min`;
+  const h = Math.floor(m / 60);
+  return `in ${h} h ${m % 60} min`;
+}
+
+function hitText(h: SearchHit): string {
+  if (h.kind === "exchange") return `“${h.user ?? ""}” → ${h.reply ?? ""}`;
+  if (h.kind === "digest") return `Session digest: ${h.text}`;
+  return `Lesson: ${h.text}`;
+}
 
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -30,6 +65,8 @@ function plural(n: number, word: string): string {
 
 export function AssistantSettings(props: AssistantSettingsProps) {
   const [draft, setDraft] = useState("");
+  const [query, setQuery] = useState("");
+  const [now, setNow] = useState(() => Date.now());
   const [modelDraft, setModelDraft] = useState(props.model);
   const panelRef = useRef<HTMLDivElement>(null);
   const { open, onClose } = props;
@@ -37,6 +74,13 @@ export function AssistantSettings(props: AssistantSettingsProps) {
   useEffect(() => {
     if (open) setModelDraft(props.model);
   }, [open, props.model]);
+
+  // Don't leave focus in a hidden field (it would swallow the V push-to-talk key).
+  useEffect(() => {
+    if (open) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && panelRef.current?.contains(active)) active.blur();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -57,7 +101,16 @@ export function AssistantSettings(props: AssistantSettingsProps) {
     };
   }, [open, onClose]);
 
+  // Keep "in N min" labels fresh while the panel is open.
+  useEffect(() => {
+    if (!open) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 5000);
+    return () => window.clearInterval(id);
+  }, [open, props.scheduled]);
+
   const hasKey = props.apiKey.length > 0;
+  const hits = query.trim().length >= 2 ? props.onSearch(query) : [];
   const commitModel = () => props.onModel(modelDraft);
 
   return (
@@ -189,21 +242,58 @@ export function AssistantSettings(props: AssistantSettingsProps) {
         </section>
 
         <section className="flex flex-col gap-2" aria-labelledby="aura-memory-label">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-col gap-1">
             <p id="aura-memory-label" className="text-xs font-medium text-muted">
               Memory
             </p>
             <p
-              className="flex items-center gap-1.5 text-xs text-subtle tabular-nums"
+              className="flex items-start gap-1.5 text-xs text-subtle tabular-nums"
               data-testid="memory-count"
             >
-              <Brain className="size-3.5" strokeWidth={1.75} />
-              {plural(props.memoryCounts.turns, "turn")} ·{" "}
-              {plural(props.memoryCounts.sessions, "earlier session")} ·{" "}
-              {plural(props.memoryCounts.lessons, "lesson")} ·{" "}
-              {plural(props.memoryCounts.prefs, "preference")}
+              <Brain className="mt-px size-3.5 shrink-0" strokeWidth={1.75} />
+              <span>
+                {plural(props.memoryCounts.turns, "turn")} ·{" "}
+                {plural(props.memoryCounts.sessions, "earlier session")} ·{" "}
+                {plural(props.memoryCounts.lessons, "lesson")} ·{" "}
+                {plural(props.memoryCounts.prefs, "preference")} · {props.archiveCount} archived
+              </span>
             </p>
           </div>
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-subtle"
+              strokeWidth={1.75}
+            />
+            <input
+              type="search"
+              aria-label="Search conversation history"
+              placeholder="Search history…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              tabIndex={open ? 0 : -1}
+              data-testid="history-search"
+              className="h-9 w-full min-w-0 rounded-md bg-bg/60 pr-3 pl-8 text-sm text-fg shadow-[var(--shadow-border)] outline-none placeholder:text-subtle focus-visible:ring-2 focus-visible:ring-accent/70"
+            />
+          </div>
+          {query.trim().length >= 2 ? (
+            hits.length ? (
+              <ul
+                className="flex flex-col gap-1.5 rounded-md px-3 py-2 shadow-[var(--shadow-border)]"
+                data-testid="history-results"
+              >
+                {hits.map((h) => (
+                  <li key={`${h.kind}-${h.at}-${h.text.slice(0, 20)}`} className="text-xs">
+                    <span className="mr-1.5 font-mono text-subtle tabular-nums">{stamp(h.at)}</span>
+                    <span className="text-muted">{hitText(h)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-xs text-subtle" data-testid="history-results">
+                Nothing in your history matches “{query.trim()}”.
+              </p>
+            )
+          ) : null}
           {props.lessons.length ? (
             <ul
               className="flex flex-col gap-1 rounded-md px-3 py-2 shadow-[var(--shadow-border)]"
@@ -243,10 +333,56 @@ export function AssistantSettings(props: AssistantSettingsProps) {
           </div>
           <p className="text-xs leading-normal text-subtle">
             AURA remembers recent exchanges, short digests of older sessions, and distilled lessons
-            and preferences across reloads, only in this browser (localStorage). It&apos;s sent to
-            xAI only inside your Grok requests. Forget history wipes all of it; the second button
-            drops transcripts and session logs but keeps the lessons.
+            and preferences across reloads, only in this browser (localStorage), plus a searchable
+            archive of up to 500 exchanges in{" "}
+            {props.archiveKind ? ARCHIVE_WHERE[props.archiveKind] : "IndexedDB"}. It&apos;s sent to
+            xAI only inside your Grok requests (the few most relevant matches each time). Forget
+            history wipes all of it, timed changes and the last visit; the second button drops
+            transcripts, logs, the archive and interrupted requests but keeps lessons, preferences,
+            your last look and timed changes.
           </p>
+        </section>
+
+        <section className="flex flex-col gap-2" aria-labelledby="aura-tasks-label">
+          <div className="flex items-center justify-between gap-2">
+            <p id="aura-tasks-label" className="text-xs font-medium text-muted">
+              Timed changes
+            </p>
+            {props.lastVisitSummary ? (
+              <p className="truncate text-xs text-subtle" data-testid="last-visit">
+                Last visit: {props.lastVisitSummary}
+              </p>
+            ) : null}
+          </div>
+          {props.scheduled.length ? (
+            <ul className="flex flex-col gap-1" data-testid="scheduled-tasks">
+              {props.scheduled.map((t) => (
+                <li
+                  key={t.id}
+                  className="flex items-center gap-2 rounded-md py-1 pr-1 pl-3 text-sm shadow-[var(--shadow-border)]"
+                >
+                  <Clock className="size-3.5 shrink-0 text-subtle" strokeWidth={1.75} />
+                  <span className="min-w-0 flex-1 truncate">{t.label}</span>
+                  <span className="text-xs text-subtle tabular-nums">
+                    {hhmm(t.dueAt)} · {untilText(t.dueAt, now)}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`Cancel ${t.label} at ${hhmm(t.dueAt)}`}
+                    onClick={() => props.onCancelTask(t.id)}
+                    tabIndex={open ? 0 : -1}
+                  >
+                    Cancel
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-xs text-subtle" data-testid="scheduled-empty">
+              Nothing scheduled. Try “switch to Frost in 10 minutes”; timed changes survive reloads.
+            </p>
+          )}
         </section>
 
         <div className="flex items-center justify-between gap-3">

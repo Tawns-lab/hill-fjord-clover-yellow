@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parseLocalCommand } from "./local-parser.ts";
+import { parseDelay, parseLocalCommand } from "./local-parser.ts";
 import type { AppStateSummary } from "./types.ts";
 
 const base: AppStateSummary = {
@@ -125,5 +125,95 @@ describe("parseLocalCommand", () => {
     assert.match(r.reply, /didn't catch a command/);
     assert.match(parse("   ").reply, /didn't hear anything/);
     assert.match(parse("help").reply, /Try:/);
+  });
+});
+
+describe("timed commands (offline)", () => {
+  it("parses delays in several phrasings", () => {
+    assert.deepEqual(parseDelay("switch to frost in 10 minutes"), {
+      seconds: 600,
+      rest: "switch to frost",
+    });
+    assert.equal(parseDelay("in half an hour go back to bars")!.seconds, 1800);
+    assert.equal(parseDelay("orbit in an hour")!.seconds, 3600);
+    assert.equal(parseDelay("pause after thirty seconds")!.seconds, 30);
+    assert.equal(parseDelay("bars 5 min from now")!.seconds, 300);
+    assert.equal(parseDelay("tide in 1 second")!.seconds, 5, "clamped to the 5 s minimum");
+    assert.equal(parseDelay("wave in 3 days"), null);
+    assert.equal(parseDelay("bars"), null);
+  });
+
+  it("schedules instead of applying now", () => {
+    const r = parse("switch to frost in 10 minutes");
+    assert.deepEqual(r.actions, [
+      { type: "schedule", delaySeconds: 600, action: { type: "setTheme", theme: "frost" } },
+    ]);
+    assert.equal(r.reply, "Okay, in 10 minutes I'll switch to Frost theme.");
+  });
+
+  it("schedules even when the target is the current state ('go back to bars')", () => {
+    const r = parse("go back to bars in 5 minutes", { mode: "bars" });
+    assert.deepEqual(r.actions, [
+      { type: "schedule", delaySeconds: 300, action: { type: "setMode", mode: "bars" } },
+    ]);
+  });
+
+  it("can schedule several changes and a pause", () => {
+    const r = parse("in 2 minutes wave with tide theme and pause");
+    assert.deepEqual(
+      r.actions.map((a) => (a.type === "schedule" ? a.action.type : a.type)),
+      ["setMode", "setTheme", "pause"],
+    );
+  });
+
+  it("cancels timers", () => {
+    assert.deepEqual(
+      parseLocalCommand("cancel my timers", base, null, { scheduledCount: 2 }).actions,
+      [{ type: "cancelScheduled" }],
+    );
+    assert.match(
+      parseLocalCommand("cancel the timer", base, null, { scheduledCount: 0 }).reply,
+      /nothing scheduled/,
+    );
+  });
+});
+
+describe("restore last time (offline)", () => {
+  const lastVisit = {
+    version: 1 as const,
+    session: "s-prev",
+    startedAt: 1,
+    lastActiveAt: 2,
+    visual: { mode: "wave" as const, theme: "frost" as const, sensitivity: 1.6 },
+    lastAsk: null,
+    asks: 0,
+  };
+
+  it("restores the previous visit for 'pick up where I left off' / 'restore last time'", () => {
+    for (const text of [
+      "pick up where I left off",
+      "restore last time",
+      "restore my last session",
+    ]) {
+      const r = parseLocalCommand(text, base, null, { lastVisit });
+      assert.deepEqual(r.actions, [{ type: "restoreLastSession" }], text);
+      assert.equal(
+        r.reply,
+        "Picking up where you left off: Wave mode, Frost theme, sensitivity 1.6.",
+      );
+    }
+  });
+
+  it("explains when there is nothing to restore, and keeps 'like last time' as favourites", () => {
+    const none = parseLocalCommand("pick up where I left off", base, null, {});
+    assert.deepEqual(none.actions, []);
+    assert.match(none.reply, /don't have an earlier visit/);
+    const fav = parseLocalCommand(
+      "like last time",
+      base,
+      { mode: "bars", theme: null, sensitivity: null },
+      { lastVisit },
+    );
+    assert.deepEqual(fav.actions, [{ type: "setMode", mode: "bars" }]);
   });
 });

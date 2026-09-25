@@ -1,6 +1,10 @@
 import type { ThemeId, VizMode } from "../visualizer/types.ts";
+import { sanitizeSchedulable } from "./tasks.ts";
 import {
+  clampDelaySeconds,
   clampSensitivity,
+  SCHEDULE_MAX_SECONDS,
+  SCHEDULE_MIN_SECONDS,
   SENSITIVITY_MAX,
   SENSITIVITY_MIN,
   type AppStateSummary,
@@ -26,17 +30,20 @@ What AURA can do (and the only actions you may return):
 - toggleFullscreen.
 - play / pause: only for an uploaded track or the ambient pulse; the microphone is always live.
 - setSource: "mic" or "pulse". You cannot open an uploaded file yourself; tell the user to tap Upload in the dock.
+- schedule: run one setMode / setTheme / setSensitivity / play / pause later, after delaySeconds (${SCHEDULE_MIN_SECONDS}–${SCHEDULE_MAX_SECONDS}). E.g. "switch to frost in 10 minutes" → {"type":"schedule","delaySeconds":600,"action":{"type":"setTheme","theme":"frost"}}. Use one schedule action per change; don't also apply it now. Timed changes survive reloads.
+- cancelScheduled: cancel every pending timed change.
+- restoreLastSession: bring back the mode, theme and sensitivity from the user's previous visit ("restore last time", "pick up where I left off"). AURA fills in the values itself.
 
 Each request includes the current app state and a summary of the live audio (level, bass/mid/treble 0–1, character, trend, rough tempo). Rules:
 - Confirm what you understood, say what you changed and briefly why. You may comment on the audio when relevant (e.g. "It's bass-heavy, so I switched to Bars").
 - Only return actions that change something; never repeat the current state.
 - If the request is ambiguous or you are unsure, ask one short clarifying question and return no actions.
 - If the user asks about something outside AURA, answer very briefly and steer back.
-- You may be given memory from earlier sessions (preferences, lessons, digests, timestamped turns). Use it for requests like "like last time" or "what did I ask yesterday?".
+- You may be given memory from earlier sessions (preferences, lessons, digests, timestamped turns, the last visit, pending timed changes, and "Relevant past context" found by a local search of the full history for this request). Use it for requests like "like last time" or "what did I ask yesterday?"; quote dates when recalling.
 - "remember": usually empty. Add 0–2 short, durable lessons only when you learn something worth keeping across sessions (a preference, dislike, tone preference, recurring goal), e.g. "Prefers Ember for late-night listening". Third person, under 15 words, no transient requests.
 - Respond only with the JSON object required by the schema.`;
 
-const actionSchemas = [
+const schedulableSchemas = [
   {
     type: "object",
     properties: {
@@ -64,12 +71,36 @@ const actionSchemas = [
     required: ["type", "value"],
     additionalProperties: false,
   },
-  ...(["toggleFullscreen", "play", "pause"] as const).map((type) => ({
+  ...(["play", "pause"] as const).map((type) => ({
     type: "object",
     properties: { type: { type: "string", const: type } },
     required: ["type"],
     additionalProperties: false,
   })),
+];
+
+const actionSchemas = [
+  ...schedulableSchemas,
+  ...(["toggleFullscreen", "restoreLastSession", "cancelScheduled"] as const).map((type) => ({
+    type: "object",
+    properties: { type: { type: "string", const: type } },
+    required: ["type"],
+    additionalProperties: false,
+  })),
+  {
+    type: "object",
+    properties: {
+      type: { type: "string", const: "schedule" },
+      delaySeconds: {
+        type: "number",
+        minimum: SCHEDULE_MIN_SECONDS,
+        maximum: SCHEDULE_MAX_SECONDS,
+      },
+      action: { anyOf: schedulableSchemas },
+    },
+    required: ["type", "delaySeconds", "action"],
+    additionalProperties: false,
+  },
   {
     type: "object",
     properties: {
@@ -220,7 +251,15 @@ function sanitizeAction(raw: unknown): AssistantAction | null {
     case "toggleFullscreen":
     case "play":
     case "pause":
+    case "restoreLastSession":
+    case "cancelScheduled":
       return { type: a.type };
+    case "schedule": {
+      const inner = sanitizeSchedulable(a.action);
+      const d = typeof a.delaySeconds === "string" ? Number(a.delaySeconds) : a.delaySeconds;
+      if (!inner || typeof d !== "number" || !Number.isFinite(d) || d <= 0) return null;
+      return { type: "schedule", delaySeconds: clampDelaySeconds(d), action: inner };
+    }
     case "setSource":
       return a.source === "mic" || a.source === "pulse"
         ? { type: "setSource", source: a.source }

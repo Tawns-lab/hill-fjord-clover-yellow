@@ -239,8 +239,10 @@ export function memoryCounts(memory: AssistantMemory): MemoryCounts {
   };
 }
 
-function actionLabel(a: AssistantAction): string {
+export function actionLabel(a: AssistantAction): string {
   switch (a.type) {
+    case "schedule":
+      return `schedule@${a.delaySeconds}:${actionLabel(a.action)}`;
     case "setMode":
       return `setMode:${a.mode}`;
     case "setTheme":
@@ -255,6 +257,17 @@ function actionLabel(a: AssistantAction): string {
 }
 
 function labelToAction(label: string): AssistantAction | null {
+  const sched = label.match(/^schedule@(\d+):(.+)$/);
+  if (sched) {
+    const inner = labelToAction(sched[2]!);
+    if (!inner || !["setMode", "setTheme", "setSensitivity", "play", "pause"].includes(inner.type))
+      return null;
+    return {
+      type: "schedule",
+      delaySeconds: Number(sched[1]),
+      action: inner as Extract<AssistantAction, { type: "schedule" }>["action"],
+    };
+  }
   const [type, value] = label.split(":");
   switch (type) {
     case "setMode":
@@ -270,6 +283,8 @@ function labelToAction(label: string): AssistantAction | null {
     case "toggleFullscreen":
     case "play":
     case "pause":
+    case "restoreLastSession":
+    case "cancelScheduled":
       return { type };
     default:
       return null;
@@ -498,7 +513,15 @@ export function stamp(ms: number): string {
  */
 export function buildMemoryContext(
   memory: AssistantMemory,
-  opts: { now: number; session: string },
+  opts: {
+    now: number;
+    session: string;
+    /**
+     * Extra pre-formatted lines: last visit, pending timed changes, and the
+     * local search results for this request (see search.ts / continuity.ts).
+     */
+    extraLines?: string[];
+  },
 ): { note: string; history: ChatTurn[] } {
   const lines: string[] = [];
   const fav = favoritePrefs(memory);
@@ -528,6 +551,7 @@ export function buildMemoryContext(
     for (const s of pastSessions) lines.push(`- ${stamp(s.startedAt)} session: ${s.summary}`);
     if (current) lines.push(`- earlier this session: ${current.summary}`);
   }
+  if (opts.extraLines?.length) lines.push(...opts.extraLines);
 
   const history: ChatTurn[] = memory.turns.map((t) => {
     if (t.role === "assistant") {

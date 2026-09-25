@@ -290,3 +290,58 @@ describe("askGrok (mocked fetch)", () => {
     );
   });
 });
+
+describe("background + continuity actions", () => {
+  it("schema offers schedule / restoreLastSession / cancelScheduled", () => {
+    const items = RESPONSE_SCHEMA.properties.actions.items.anyOf as {
+      properties: { type: { const: string } };
+    }[];
+    const types = items.map((s) => s.properties.type.const);
+    for (const t of ["schedule", "restoreLastSession", "cancelScheduled"])
+      assert.ok(types.includes(t), t);
+    const sched = items.find((s) => s.properties.type.const === "schedule") as unknown as {
+      properties: { action: { anyOf: { properties: { type: { const: string } } }[] } };
+    };
+    assert.deepEqual(
+      sched.properties.action.anyOf.map((s) => s.properties.type.const),
+      ["setMode", "setTheme", "setSensitivity", "play", "pause"],
+    );
+  });
+
+  it("sanitizes timed actions from Grok", () => {
+    const r = parseGrokResponse(
+      completion({
+        reply: "In ten minutes it goes Frost.",
+        actions: [
+          { type: "schedule", delaySeconds: 600, action: { type: "setTheme", theme: "frost" } },
+          { type: "schedule", delaySeconds: "2", action: { type: "setMode", mode: "bars" } },
+          { type: "schedule", delaySeconds: 60, action: { type: "toggleFullscreen" } },
+          { type: "schedule", delaySeconds: -5, action: { type: "pause" } },
+          { type: "restoreLastSession" },
+          { type: "cancelScheduled" },
+        ],
+        remember: [],
+      }),
+    );
+    assert.deepEqual(r.actions, [
+      { type: "schedule", delaySeconds: 600, action: { type: "setTheme", theme: "frost" } },
+      { type: "schedule", delaySeconds: 5, action: { type: "setMode", mode: "bars" } },
+      { type: "restoreLastSession" },
+      { type: "cancelScheduled" },
+    ]);
+  });
+
+  it("system prompt documents the new actions and local search context", () => {
+    const req = buildGrokRequest({
+      apiKey: "k",
+      model: "grok-4.7",
+      transcript: "x",
+      state,
+      history: [],
+    });
+    const sys = JSON.parse(req.init.body).messages[0].content as string;
+    assert.match(sys, /schedule: run one setMode/);
+    assert.match(sys, /restoreLastSession/);
+    assert.match(sys, /Relevant past context/);
+  });
+});

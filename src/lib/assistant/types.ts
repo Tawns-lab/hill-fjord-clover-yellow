@@ -3,14 +3,39 @@ import type { SourceKind, ThemeId, VizMode } from "../visualizer/types.ts";
 /** Sources the assistant can switch to on its own. A file needs the picker (a user gesture). */
 export type AssistantSource = "mic" | "pulse";
 
-export type AssistantAction =
+/** Actions that can run later (timed / deferred commands). */
+export type SchedulableAction =
   | { type: "setMode"; mode: VizMode }
   | { type: "setTheme"; theme: ThemeId }
   | { type: "setSensitivity"; value: number }
-  | { type: "toggleFullscreen" }
   | { type: "play" }
-  | { type: "pause" }
-  | { type: "setSource"; source: AssistantSource };
+  | { type: "pause" };
+
+/** Actions the host app applies directly. */
+export type ImmediateAction =
+  SchedulableAction | { type: "toggleFullscreen" } | { type: "setSource"; source: AssistantSource };
+
+/**
+ * Everything Grok (or the offline parser) may return. `schedule`,
+ * `restoreLastSession` and `cancelScheduled` are resolved by the assistant
+ * itself (task queue / continuity state) before anything reaches the host.
+ */
+export type AssistantAction =
+  | ImmediateAction
+  | { type: "schedule"; delaySeconds: number; action: SchedulableAction }
+  | { type: "restoreLastSession" }
+  | { type: "cancelScheduled" };
+
+/** Timed commands: at least 5 seconds, at most a day ahead. */
+export const SCHEDULE_MIN_SECONDS = 5;
+export const SCHEDULE_MAX_SECONDS = 86_400;
+
+export function clampDelaySeconds(s: number): number {
+  return Math.min(SCHEDULE_MAX_SECONDS, Math.max(SCHEDULE_MIN_SECONDS, Math.round(s)));
+}
+
+/** The look AURA was left in: what "restore last time" brings back. */
+export type VisualSnapshot = { mode: VizMode; theme: ThemeId; sensitivity: number };
 
 export type AudioFeatureSummary = {
   /** 0–1 overall loudness over the last few seconds. */

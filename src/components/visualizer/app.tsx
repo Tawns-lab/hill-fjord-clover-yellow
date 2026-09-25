@@ -3,7 +3,7 @@ import { FeatureTracker } from "@/lib/assistant/audio-features";
 import {
   clampSensitivity,
   type AppStateSummary,
-  type AssistantAction,
+  type ImmediateAction,
 } from "@/lib/assistant/types";
 import { AudioEngine } from "@/lib/visualizer/audio-engine";
 import { loadPrefs, savePrefs } from "@/lib/visualizer/prefs";
@@ -220,7 +220,7 @@ export function VisualizerApp() {
   };
 
   const applyAction = useCallback(
-    async (action: AssistantAction): Promise<string | null> => {
+    async (action: ImmediateAction): Promise<string | null> => {
       switch (action.type) {
         case "setMode":
           setMode(action.mode);
@@ -290,7 +290,13 @@ export function VisualizerApp() {
       }, 350);
     },
   });
-  const { startListening, stopListening, toggleMute } = assistant;
+  const { startListening, stopListening, toggleMute, noteVisual } = assistant;
+
+  // Continuity: report the look once prefs are loaded and on every change.
+  useEffect(() => {
+    if (!prefsReady) return;
+    noteVisual({ mode, theme, sensitivity });
+  }, [mode, theme, sensitivity, prefsReady, noteVisual]);
 
   useEffect(() => {
     const typing = (target: EventTarget | null) => {
@@ -488,6 +494,12 @@ export function VisualizerApp() {
         lessons={assistant.lessons}
         onForgetHistory={assistant.forgetHistory}
         onForgetHardship={assistant.forgetHardshipKeepLessons}
+        archiveCount={assistant.archiveCount}
+        archiveKind={assistant.archiveKind}
+        scheduled={assistant.scheduled}
+        onCancelTask={assistant.cancelTask}
+        onSearch={assistant.searchHistory}
+        lastVisitSummary={assistant.lastVisitSummary}
       />
 
       {error && !gateOpen ? (
