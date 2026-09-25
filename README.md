@@ -47,6 +47,9 @@ Things you can say:
 - "More sensitive", "less sensitive", "sensitivity 1.5", "max sensitivity"
 - "Fullscreen", "exit fullscreen", "pause", "play"
 - "Use the microphone", "start the ambient pulse"
+- "Switch to frost in 10 minutes", "go back to bars in 5 minutes", "cancel my timers"
+- "Pick up where I left off", "restore last time"
+- "What did I ask yesterday?", "search my history for ember"
 
 The reply shows as a caption above the dock (it fades like the dock does) and is spoken
 aloud with the browser's speech synthesis. Toggle speech in the assistant settings or press
@@ -68,7 +71,7 @@ settings) along with:
 
 Grok answers in strict JSON (a structured-output schema): a short spoken reply plus optional
 actions (`setMode`, `setTheme`, `setSensitivity`, `toggleFullscreen`, `play`, `pause`,
-`setSource`). AURA applies them through the same code paths as the dock. Grok confirms what
+`setSource`, plus `schedule`, `cancelScheduled` and `restoreLastSession`, described below). AURA applies them through the same code paths as the dock. Grok confirms what
 it understood, explains what it changed and why ("it's bass-heavy, so I switched to Bars"),
 and asks a clarifying question when a request is ambiguous.
 
@@ -127,6 +130,75 @@ lessons, and preferences are stored, and lists the latest lessons. It has two bu
 **Memory privacy.** Like the key, memory never leaves this browser except inside your own
 Grok requests to `api.x.ai`, and only when a key is set. It isn't synced across devices or
 browsers. Clearing site data also clears it.
+
+### Searchable history
+
+Besides the compact memory, every exchange (what you said, the reply, and the actions
+taken) is also saved to a larger **archive** in IndexedDB (database `aura-assistant-archive`),
+capped at **500 exchanges**. When the cap is reached, the oldest are deleted first. If
+IndexedDB isn't available, AURA falls back to a smaller localStorage ring
+(`aura-assistant-archive-fallback-v1`, 120 exchanges), and if that isn't available either,
+to memory for the current tab only. Settings shows which one is in use.
+
+Before each Grok request, AURA runs a **local relevance search** in your browser. It searches
+the archive, the session digests, and the lessons for what you just said, using keyword
+scoring (rarer words count more, and matching more of your words counts more) with a boost
+for recent items. The top four matches go into the memory message, each with its date, under
+"Relevant past context". Exchanges that are already in the verbatim window aren't repeated.
+The **Memory** row in settings has a search box that uses the same ranking.
+
+Without a key (or when Grok is unreachable), recall questions are answered offline from the
+archive: "what did I ask yesterday / today / last time / this week?" lists your recent asks
+with times, and "did I ask about ember?" or "search my history for frost" lists matches.
+
+### Background tasks that survive reloads
+
+Background work is kept in `localStorage` under `aura-assistant-tasks-v1`:
+
+- **Interrupted requests.** Every Grok request is saved before it's sent and removed once it
+  finishes. If the page is closed or reloaded mid-request (AURA marks it on `pagehide`), the
+  next load checks it. If it's recent (under 10 minutes), a key is set, and it hasn't already
+  been retried, AURA sends it again and shows the reply with a "Resumed" note. It doesn't
+  speak that reply, because browsers block speech without a click or key press. Otherwise,
+  the caption tells you what was interrupted and when. Records younger than 30 seconds that
+  weren't marked closed are left alone, since another open AURA tab may still be waiting for
+  them.
+- **Timed changes.** Say "switch to frost in 10 minutes", "go back to bars in 5 minutes", or
+  "pause in half an hour". Grok uses a `schedule` action and the offline parser handles the
+  same phrasings. Delays must be between 5 seconds and 24 hours. Timed changes can set the mode,
+  theme, or sensitivity, or play/pause. Each one is saved with its due time. On reload,
+  future ones are re-armed. Ones that came due while AURA was closed are applied if they're
+  up to an hour late ("While you were away: switched to Ember theme"). Anything later is only
+  reported. Settings lists pending timed changes with a **Cancel** button. You can also say
+  "cancel my timers".
+
+### Continuity between visits
+
+AURA saves the look you left it in (mode, theme, sensitivity) and your last ask as you go
+(`aura-continuity-v1`). On your next visit, a **welcome-back caption** sums up the last
+session, for example "Welcome back. Last time (Thu Sep 24 21:02) you were on Wave · Frost ·
+sensitivity 1.6, and your last ask was “make it colder”." It's spoken only if spoken replies
+are on, and only after your first click or key press on the page. Browsers don't allow
+speech before that. **"Pick up where I left off"** or **"restore last time"** brings back that
+visit's mode, theme, and sensitivity. This works through Grok's `restoreLastSession` action
+and offline. AURA fills in the values itself. ("Like last time" and "my usual" still mean your
+most-used preferences.)
+
+### What the forget buttons clear
+
+| Data                                      | Forget history | Forget all hardship, but keep the lessons.                                    |
+| ----------------------------------------- | -------------- | ----------------------------------------------------------------------------- |
+| Recent turns, session digests             | wiped          | wiped                                                                         |
+| Searchable archive (IndexedDB / fallback) | wiped          | wiped                                                                         |
+| Interrupted-request records               | wiped          | wiped                                                                         |
+| Last ask in the continuity record         | wiped          | wiped                                                                         |
+| Lessons, preference tallies               | wiped          | **kept**                                                                      |
+| Last look (mode/theme/sensitivity)        | wiped          | **kept** (it's a preference, not a log)                                       |
+| Pending timed changes                     | wiped          | **kept** (future plans, stored as labels like "Frost theme", not transcripts) |
+
+After **Forget history**, the next reload shows no welcome-back caption, and the next Grok
+request carries no memory at all. The visualizer's own display prefs (`aura-prefs-v1`,
+restored on every load as before) aren't assistant memory, so neither button changes them.
 
 ### Browser support
 
