@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { KeyRound, Trash2, Volume2, VolumeX, X } from "lucide-react";
+import { Brain, KeyRound, Trash2, Volume2, VolumeX, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import type { Lesson, MemoryCounts } from "@/lib/assistant/memory";
 import { DEFAULT_GROK_MODEL, maskKey } from "@/lib/assistant/settings";
 import { cn } from "@/lib/utils";
 
@@ -17,7 +18,15 @@ type AssistantSettingsProps = {
   onModel: (model: string) => void;
   onToggleMute: () => void;
   onClose: () => void;
+  memoryCounts: MemoryCounts;
+  lessons: Lesson[];
+  onForgetHistory: () => void;
+  onForgetHardship: () => void;
 };
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
 
 export function AssistantSettings(props: AssistantSettingsProps) {
   const [draft, setDraft] = useState("");
@@ -62,7 +71,7 @@ export function AssistantSettings(props: AssistantSettingsProps) {
         role="dialog"
         aria-label="Voice assistant settings"
         aria-hidden={!open}
-        className="pointer-events-auto relative flex w-full max-w-md flex-col gap-4 rounded-2xl bg-surface/95 p-4 shadow-[var(--shadow-border)]"
+        className="pointer-events-auto relative flex max-h-[calc(100dvh-9rem)] w-full max-w-md flex-col gap-4 overflow-y-auto rounded-2xl bg-surface/95 p-4 shadow-[var(--shadow-border)]"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -177,6 +186,67 @@ export function AssistantSettings(props: AssistantSettingsProps) {
               </Button>
             ) : null}
           </div>
+        </section>
+
+        <section className="flex flex-col gap-2" aria-labelledby="aura-memory-label">
+          <div className="flex items-center justify-between gap-2">
+            <p id="aura-memory-label" className="text-xs font-medium text-muted">
+              Memory
+            </p>
+            <p
+              className="flex items-center gap-1.5 text-xs text-subtle tabular-nums"
+              data-testid="memory-count"
+            >
+              <Brain className="size-3.5" strokeWidth={1.75} />
+              {plural(props.memoryCounts.turns, "turn")} ·{" "}
+              {plural(props.memoryCounts.sessions, "earlier session")} ·{" "}
+              {plural(props.memoryCounts.lessons, "lesson")} ·{" "}
+              {plural(props.memoryCounts.prefs, "preference")}
+            </p>
+          </div>
+          {props.lessons.length ? (
+            <ul
+              className="flex flex-col gap-1 rounded-md px-3 py-2 shadow-[var(--shadow-border)]"
+              data-testid="memory-lessons"
+            >
+              {props.lessons.slice(-4).map((l) => (
+                <li
+                  key={`${l.at}-${l.text}`}
+                  className="truncate text-xs text-muted"
+                  title={l.text}
+                >
+                  {l.text}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="flex flex-col gap-2 sm:flex-row">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-auto min-h-9 shrink-0 py-2"
+              onClick={props.onForgetHistory}
+              tabIndex={open ? 0 : -1}
+            >
+              <Trash2 className="size-3.5" strokeWidth={1.75} />
+              Forget history
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-auto min-h-9 flex-1 py-2 text-left whitespace-normal shadow-[var(--shadow-border)]"
+              onClick={props.onForgetHardship}
+              tabIndex={open ? 0 : -1}
+            >
+              Forget all hardship, but keep the lessons.
+            </Button>
+          </div>
+          <p className="text-xs leading-normal text-subtle">
+            AURA remembers recent exchanges, short digests of older sessions, and distilled lessons
+            and preferences across reloads, only in this browser (localStorage). It&apos;s sent to
+            xAI only inside your Grok requests. Forget history wipes all of it; the second button
+            drops transcripts and session logs but keeps the lessons.
+          </p>
         </section>
 
         <div className="flex items-center justify-between gap-3">

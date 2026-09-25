@@ -9,14 +9,21 @@ import {
   saveApiKey,
   saveAssistantPrefs,
 } from "@/lib/assistant/settings";
+import {
+  buildMemoryContext,
+  emptyMemory,
+  favoritePrefs,
+  forgetEverything,
+  forgetHardship,
+  loadMemory,
+  memoryCounts,
+  newSessionId,
+  recordExchange,
+  saveMemory,
+  type AssistantMemory,
+} from "@/lib/assistant/memory";
 import { PushToTalk, speak, speechSupport, stopSpeaking } from "@/lib/assistant/speech";
-import type {
-  AppStateSummary,
-  AssistantAction,
-  AssistantReply,
-  ChatTurn,
-} from "@/lib/assistant/types";
-import { HISTORY_TURNS } from "@/lib/assistant/grok";
+import type { AppStateSummary, AssistantAction, AssistantReply } from "@/lib/assistant/types";
 
 export type AssistantPhase = "idle" | "listening" | "thinking" | "speaking";
 
@@ -57,7 +64,10 @@ export function useVoiceAssistant(opts: Options) {
   const [ready, setReady] = useState(false);
 
   const pttRef = useRef<PushToTalk | null>(null);
-  const historyRef = useRef<ChatTurn[]>([]);
+  /** Cross-session memory (localStorage); a fresh session id per page load. */
+  const memoryRef = useRef<AssistantMemory>(emptyMemory());
+  const sessionRef = useRef("");
+  const [memory, setMemory] = useState<AssistantMemory>(emptyMemory());
   const abortRef = useRef<AbortController | null>(null);
   const hideTimer = useRef<number>(0);
   const hintSpoken = useRef(false);
@@ -75,6 +85,9 @@ export function useVoiceAssistant(opts: Options) {
     setApiKeyState(loadApiKey());
     setModelState(prefs.model);
     setMuted(prefs.muted);
+    sessionRef.current = newSessionId();
+    memoryRef.current = loadMemory();
+    setMemory(memoryRef.current);
     setReady(true);
   }, []);
 
@@ -121,16 +134,29 @@ export function useVoiceAssistant(opts: Options) {
     return notes;
   }, []);
 
-  const remember = useCallback((user: string, reply: AssistantReply) => {
-    historyRef.current = [
-      ...historyRef.current,
-      { role: "user" as const, content: user },
-      {
-        role: "assistant" as const,
-        content: JSON.stringify({ reply: reply.reply, actions: reply.actions }),
-      },
-    ].slice(-HISTORY_TURNS);
+  const commitMemory = useCallback((next: AssistantMemory) => {
+    memoryRef.current = next;
+    saveMemory(next);
+    setMemory(next);
   }, []);
+
+  const remember = useCallback(
+    (user: string, reply: AssistantReply, via: "grok" | "local", state: AppStateSummary) => {
+      commitMemory(
+        recordExchange(memoryRef.current, {
+          user,
+          reply: reply.reply,
+          actions: reply.actions,
+          remember: reply.remember,
+          at: Date.now(),
+          session: sessionRef.current,
+          via,
+          state: { mode: state.mode, theme: state.theme },
+        }),
+      );
+    },
+    [commitMemory],
+  );
 
   const handleUtterance = useCallback(
     async (text: string) => {
@@ -139,8 +165,9 @@ export function useVoiceAssistant(opts: Options) {
       const { apiKey: key, model: m } = settingsRef.current;
 
       if (!key) {
-        const local = parseLocalCommand(heard, state);
+        const local = parseLocalCommand(heard, state, favoritePrefs(memoryRef.current));
         const notes = await runActions(local.actions);
+        remember(heard, local, "local", state);
         const reply = [local.reply, ...notes].join(" ");
         const speakHint = !hintSpoken.current;
         hintSpoken.current = true;
@@ -155,18 +182,23 @@ export function useVoiceAssistant(opts: Options) {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      const context = buildMemoryContext(memoryRef.current, {
+        now: Date.now(),
+        session: sessionRef.current,
+      });
       try {
         const result = await askGrok({
           apiKey: key,
           model: m,
           transcript: heard,
           state,
-          history: historyRef.current,
+          history: context.history,
+          memoryNote: context.note,
           signal: controller.signal,
         });
         if (controller.signal.aborted) return;
         const notes = await runActions(result.actions);
-        remember(heard, result);
+        remember(heard, result, "grok", state);
         const reply = [result.reply, ...notes].join(" ");
         setCaption({ tone: "reply", text: reply, heard, via: "grok" });
         finish(reply);
@@ -175,9 +207,10 @@ export function useVoiceAssistant(opts: Options) {
         const message =
           err instanceof GrokError ? err.message : "Something went wrong talking to Grok.";
         // Keep basic commands working when Grok is unreachable.
-        const local = parseLocalCommand(heard, state);
+        const local = parseLocalCommand(heard, state, favoritePrefs(memoryRef.current));
         if (local.actions.length) {
           const notes = await runActions(local.actions);
+          remember(heard, local, "local", state);
           const reply = [local.reply, ...notes].join(" ");
           setCaption({ tone: "error", text: message, heard, hint: `Handled locally: ${reply}` });
           finish(reply);
@@ -274,8 +307,19 @@ export function useVoiceAssistant(opts: Options) {
   const removeKey = useCallback(() => {
     clearApiKey();
     setApiKeyState("");
-    historyRef.current = [];
   }, []);
+
+  /** "Forget history": wipe transcripts, session digests, lessons, and preferences. */
+  const forgetHistory = useCallback(() => {
+    const next = forgetEverything();
+    memoryRef.current = next;
+    setMemory(next);
+  }, []);
+
+  /** "Forget all hardship, but keep the lessons.": drop raw logs, keep distilled lessons. */
+  const forgetHardshipKeepLessons = useCallback(() => {
+    commitMemory(forgetHardship(memoryRef.current));
+  }, [commitMemory]);
 
   const setModel = useCallback((next: string) => {
     setModelState(next.trim() || DEFAULT_ASSISTANT_PREFS.model);
@@ -306,6 +350,10 @@ export function useVoiceAssistant(opts: Options) {
     stopListening,
     saveKey,
     removeKey,
+    memoryCounts: memoryCounts(memory),
+    lessons: memory.lessons,
+    forgetHistory,
+    forgetHardshipKeepLessons,
     setModel,
     toggleMute,
     dismiss,

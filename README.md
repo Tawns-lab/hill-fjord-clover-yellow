@@ -59,7 +59,8 @@ Open the assistant settings (the sliders icon next to the talk button) and paste
 API (`https://api.x.ai/v1/chat/completions`, default model `grok-4.7`, which you can change in
 settings) along with:
 
-- what you said, plus the last few turns of this session's conversation, and
+- what you said, plus the assistant's memory of earlier conversations (see
+  [Memory across sessions](#memory-across-sessions)), and
 - the current app state (mode, theme, sensitivity, input source, playing or paused,
   fullscreen, track name) and a compact summary of the live audio: overall level,
   bass/mid/treble energy, a rough character label (bass-heavy, bright…), energy trend, and a
@@ -87,6 +88,45 @@ Direct browser calls work because xAI's API answers CORS preflights with
 Errors are explained in the caption: missing or invalid key, unknown model, rate limit or
 out of credits, network failure, and timeouts. If Grok is unreachable, simple commands still
 go through the offline parser.
+
+### Memory across sessions
+
+The assistant remembers you across page reloads and browser restarts, so you can say
+"like last time", "what did I ask yesterday?", or "my usual theme". Memory is stored only in
+this browser's `localStorage` (under `aura-assistant-memory-v1`, capped at about 16 KB) in
+three tiers:
+
+| Tier                  | What                                                                                                                               | Cap                                                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Recent turns          | Your last exchanges, word for word, with timestamps and the actions taken                                                          | 12 turns (6 exchanges), 360 characters each               |
+| Session digests       | One line per older exchange, grouped by session: `“ember please” → setTheme:ember`                                                 | 10 sessions, 300 characters each                          |
+| Lessons & preferences | Distilled insights (for example "Likes Ember for late-night listening") and how often you picked each mode, theme, and sensitivity | 16 lessons, 140 characters each; one tally per mode/theme |
+
+When the verbatim window fills up, the oldest exchanges are folded into their session's
+digest. Lessons come from Grok, which can return up to two in a `remember` field of its JSON
+reply when it learns something durable (a preference, a dislike, a tone preference, a
+recurring goal). If Grok returns none, or you're using offline commands, a local rule picks
+up statements like "I love…", "I prefer…", "I don't like…", "my favorite … is…", or "I'm
+trying to…". Near-duplicate lessons replace the older wording.
+
+Each Grok request carries the memory in a compact form: one extra system message with the
+current time, your top preferences, the lessons, and the session digests (each with a
+timestamp), followed by the recent turns. Turns from earlier sessions are tagged with when
+they happened, like `[Thu Sep 24 21:02, previous session]`. A completely full memory adds at most about 2–3k
+tokens (usually much less). Without a key, the offline parser uses the remembered preferences for "my usual" and
+"like last time".
+
+In the assistant settings, the **Memory** row shows how many turns, earlier sessions,
+lessons, and preferences are stored, and lists the latest lessons. It has two buttons:
+
+- **Forget history** wipes all memory: transcripts, digests, lessons, and preferences.
+- **Forget all hardship, but keep the lessons.** deletes the raw transcripts and session
+  digests but keeps the distilled lessons and preferences. Those still go to Grok, in the
+  compact form above, in future sessions.
+
+**Memory privacy.** Like the key, memory never leaves this browser except inside your own
+Grok requests to `api.x.ai`, and only when a key is set. It isn't synced across devices or
+browsers. Clearing site data also clears it.
 
 ### Browser support
 

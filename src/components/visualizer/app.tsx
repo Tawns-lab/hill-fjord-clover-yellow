@@ -484,6 +484,10 @@ export function VisualizerApp() {
         onModel={assistant.setModel}
         onToggleMute={toggleMute}
         onClose={closeSettings}
+        memoryCounts={assistant.memoryCounts}
+        lessons={assistant.lessons}
+        onForgetHistory={assistant.forgetHistory}
+        onForgetHardship={assistant.forgetHardshipKeepLessons}
       />
 
       {error && !gateOpen ? (
