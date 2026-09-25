@@ -1,0 +1,36 @@
+{
+  "url": "http://127.0.0.1:8080/",
+  "viewports": {
+    "desktop": {
+      "width": 1280,
+      "height": 800,
+      "status": 200,
+      "title": "AURA",
+      "hasCanvas": true,
+      "bodyTextLen": 262,
+      "bodyTextHash": "a141a322bb30931dfa25d1b834668103c8de29cca991757dcec9a74a57301441",
+      "bodyTextPrefix": "AURA music visualizer VISUALIZER AURA Sound, made visible. Use y",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview.png"
+    },
+    "mobile": {
+      "width": 390,
+      "height": 844,
+      "status": 200,
+      "title": "AURA",
+      "hasCanvas": true,
+      "bodyTextLen": 256,
+      "bodyTextHash": "cdae6b92612f18927c8b97dd68430f103816dff8c25f92e6f44aace4fcb090aa",
+      "bodyTextPrefix": "AURA music visualizer VISUALIZER AURA Sound, made visible. Use y",
+      "horizontalOverflow": false,
+      "consoleErrors": [],
+      "pageErrors": [],
+      "screenshot": "/workspace/screenshots/app-builder-preview-mobile.png"
+    }
+  },
+  "brandWarnings": [],
+  "authWarnings": [],
+  "verdictFile": "/workspace/screenshots/app-builder-preview.json"
+}
