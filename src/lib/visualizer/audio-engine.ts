@@ -42,6 +42,8 @@ export class AudioEngine {
   private fileUrl: string | null = null;
   private pulse: PulseGraph | null = null;
   private pulsePlaying = false;
+  private audible = false;
+  private ducked = false;
   source: SourceKind = "none";
   title: string | null = null;
 
@@ -105,9 +107,36 @@ export class AudioEngine {
   }
 
   private hear(on: boolean): void {
+    this.audible = on;
+    this.applyGain();
+  }
+
+  private applyGain(): void {
     if (!this.output || !this.ctx) return;
     const now = this.ctx.currentTime;
-    this.output.gain.setTargetAtTime(on ? 1 : 0, now, 0.03);
+    const target = this.audible ? (this.ducked ? 0.22 : 1) : 0;
+    this.output.gain.setTargetAtTime(target, now, 0.03);
+  }
+
+  /**
+   * Lower playback (track / pulse) while the voice assistant listens or talks,
+   * so speech recognition hears the user instead of the speakers. The analyser
+   * sits before the output gain, so the visuals are unaffected.
+   */
+  duck(on: boolean): void {
+    if (this.ducked === on) return;
+    this.ducked = on;
+    this.applyGain();
+  }
+
+  /**
+   * False when the visualizer's mic stream was ended or muted by the OS/browser
+   * (some platforms interrupt other captures while speech recognition runs).
+   */
+  get micAlive(): boolean {
+    if (this.source !== "mic") return true;
+    const track = this.micStream?.getAudioTracks()[0];
+    return Boolean(track && track.readyState === "live" && !track.muted);
   }
 
   async startMic(): Promise<void> {

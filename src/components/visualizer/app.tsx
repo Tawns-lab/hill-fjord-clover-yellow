@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { FeatureTracker } from "@/lib/assistant/audio-features";
+import {
+  clampSensitivity,
+  type AppStateSummary,
+  type ImmediateAction,
+} from "@/lib/assistant/types";
 import { AudioEngine } from "@/lib/visualizer/audio-engine";
 import { loadPrefs, savePrefs } from "@/lib/visualizer/prefs";
 import { DEFAULT_PREFS, type SourceKind, type ThemeId, type VizMode } from "@/lib/visualizer/types";
 import { CanvasStage } from "./canvas-stage";
 import { ControlDock } from "./control-dock";
+import { AssistantCaption } from "./assistant-caption";
+import { AssistantSettings } from "./assistant-settings";
 import { StartGate } from "./start-gate";
+import { useVoiceAssistant } from "./use-voice-assistant";
 
 function micErrorMessage(err: unknown): string {
   if (err && typeof err === "object" && "name" in err) {
@@ -42,6 +51,9 @@ export function VisualizerApp() {
   const [fullscreen, setFullscreen] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [cursorHidden, setCursorHidden] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [dockHeight, setDockHeight] = useState(0);
+  const trackerRef = useRef<FeatureTracker | null>(new FeatureTracker());
 
   const engine = () => {
     if (!engineRef.current) engineRef.current = new AudioEngine();
@@ -195,6 +207,130 @@ export function VisualizerApp() {
     }
   }, []);
 
+  const stateRef = useRef<AppStateSummary | null>(null);
+  stateRef.current = {
+    mode,
+    theme,
+    sensitivity,
+    source,
+    playing,
+    fullscreen,
+    trackTitle: source === "file" ? title : null,
+    audio: null,
+  };
+
+  const applyAction = useCallback(
+    async (action: ImmediateAction): Promise<string | null> => {
+      switch (action.type) {
+        case "setMode":
+          setMode(action.mode);
+          return null;
+        case "setTheme":
+          setTheme(action.theme);
+          return null;
+        case "setSensitivity":
+          setSensitivity(clampSensitivity(action.value));
+          return null;
+        case "toggleFullscreen": {
+          const root = document.documentElement;
+          try {
+            if (document.fullscreenElement) await document.exitFullscreen?.();
+            else if (root.requestFullscreen) await root.requestFullscreen();
+            else return "Fullscreen isn't available here.";
+            return null;
+          } catch {
+            // Needs a fresh user gesture once the reply took a while.
+            return "The browser blocked fullscreen, so press F.";
+          }
+        }
+        case "play":
+        case "pause": {
+          const e = engineRef.current;
+          if (!e || (e.source !== "file" && e.source !== "pulse")) return null;
+          if (action.type === "play" && !e.playing) {
+            try {
+              await e.play();
+            } catch {
+              return "The browser blocked playback, so press Space.";
+            }
+          } else if (action.type === "pause" && e.playing) e.pause();
+          syncFromEngine();
+          return null;
+        }
+        case "setSource":
+          trackerRef.current?.reset();
+          if (action.source === "mic") await startMic();
+          else startPulse();
+          return null;
+      }
+    },
+    [startMic, startPulse, syncFromEngine],
+  );
+
+  const assistant = useVoiceAssistant({
+    getState: () => ({
+      ...stateRef.current!,
+      audio:
+        engineRef.current?.source && engineRef.current.source !== "none"
+          ? (trackerRef.current?.summary() ?? null)
+          : null,
+    }),
+    apply: applyAction,
+    onGesture: () => {
+      // Inside the key/button gesture: unlock audio so later actions can play.
+      engineRef.current?.resume();
+    },
+    onDuck: (on) => engineRef.current?.duck(on),
+    onListenEnd: () => {
+      // Some platforms end or mute other captures while recognition runs;
+      // bring the visualizer mic back if that happened.
+      window.setTimeout(() => {
+        const e = engineRef.current;
+        if (e && e.source === "mic" && !e.micAlive) void startMic();
+      }, 350);
+    },
+  });
+  const { startListening, stopListening, toggleMute, noteVisual } = assistant;
+
+  // Continuity: report the look once prefs are loaded and on every change.
+  useEffect(() => {
+    if (!prefsReady) return;
+    noteVisual({ mode, theme, sensitivity });
+  }, [mode, theme, sensitivity, prefsReady, noteVisual]);
+
+  useEffect(() => {
+    const typing = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return Boolean(
+        el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable),
+      );
+    };
+    const onDown = (ev: KeyboardEvent) => {
+      if (typing(ev.target) || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      if (ev.code === "KeyV") {
+        ev.preventDefault();
+        if (!ev.repeat) startListening();
+      } else if (ev.code === "KeyM" && !ev.repeat) {
+        toggleMute();
+      }
+    };
+    const onUp = (ev: KeyboardEvent) => {
+      if (ev.code === "KeyV") stopListening();
+    };
+    const onBlur = () => stopListening();
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [startListening, stopListening, toggleMute]);
+
+  const onDockHeight = useCallback((px: number) => setDockHeight(px), []);
+  const closeSettings = useCallback(() => setSettingsOpen(false), []);
+
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       const target = ev.target as HTMLElement | null;
@@ -254,6 +390,8 @@ export function VisualizerApp() {
   };
 
   const gateOpen = source === "none";
+  const dockIsHidden = dockHidden && !gateOpen && !settingsOpen && assistant.phase === "idle";
+  const aboveDock = Math.max(dockHeight - 8, 16);
 
   return (
     <main
@@ -266,6 +404,7 @@ export function VisualizerApp() {
         mode={mode}
         theme={theme}
         sensitivity={sensitivity}
+        trackerRef={trackerRef}
       />
       <div
         className="pointer-events-none absolute inset-0 z-[1]"
@@ -298,7 +437,7 @@ export function VisualizerApp() {
       />
 
       <ControlDock
-        hidden={dockHidden && !gateOpen}
+        hidden={dockIsHidden}
         source={source}
         playing={playing}
         title={title}
@@ -320,6 +459,47 @@ export function VisualizerApp() {
         onTheme={setTheme}
         onSensitivity={setSensitivity}
         onFullscreen={onFullscreen}
+        assistantPhase={assistant.phase}
+        talkSupported={assistant.support.recognition}
+        settingsOpen={settingsOpen}
+        onTalkStart={startListening}
+        onTalkEnd={stopListening}
+        onSettings={() => setSettingsOpen((o) => !o)}
+        onHeight={onDockHeight}
+      />
+
+      <AssistantCaption
+        visible={assistant.captionVisible && !settingsOpen}
+        phase={assistant.phase}
+        transcript={assistant.transcript}
+        caption={assistant.caption}
+        bottom={dockIsHidden ? 16 : aboveDock}
+        onDismiss={assistant.dismiss}
+      />
+
+      <AssistantSettings
+        open={settingsOpen}
+        bottom={aboveDock}
+        apiKey={assistant.apiKey}
+        model={assistant.model}
+        muted={assistant.muted}
+        recognitionSupported={assistant.support.recognition}
+        synthesisSupported={assistant.support.synthesis}
+        onSaveKey={assistant.saveKey}
+        onRemoveKey={assistant.removeKey}
+        onModel={assistant.setModel}
+        onToggleMute={toggleMute}
+        onClose={closeSettings}
+        memoryCounts={assistant.memoryCounts}
+        lessons={assistant.lessons}
+        onForgetHistory={assistant.forgetHistory}
+        onForgetHardship={assistant.forgetHardshipKeepLessons}
+        archiveCount={assistant.archiveCount}
+        archiveKind={assistant.archiveKind}
+        scheduled={assistant.scheduled}
+        onCancelTask={assistant.cancelTask}
+        onSearch={assistant.searchHistory}
+        lastVisitSummary={assistant.lastVisitSummary}
       />
 
       {error && !gateOpen ? (

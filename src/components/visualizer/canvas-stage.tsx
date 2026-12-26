@@ -3,15 +3,18 @@ import { VisualizerRenderer } from "@/lib/visualizer/renderer";
 import { THEMES } from "@/lib/visualizer/themes";
 import { BAR_COUNT, WAVE_COUNT, type ThemeId, type VizMode } from "@/lib/visualizer/types";
 import type { AudioEngine, EngineSnapshot } from "@/lib/visualizer/audio-engine";
+import type { FeatureTracker } from "@/lib/assistant/audio-features";
 
 type CanvasStageProps = {
   engineRef: RefObject<AudioEngine | null>;
   mode: VizMode;
   theme: ThemeId;
   sensitivity: number;
+  /** Optional rolling feature window fed from the same per-frame sample. */
+  trackerRef?: RefObject<FeatureTracker | null>;
 };
 
-export function CanvasStage({ engineRef, mode, theme, sensitivity }: CanvasStageProps) {
+export function CanvasStage({ engineRef, mode, theme, sensitivity, trackerRef }: CanvasStageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const settingsRef = useRef({ mode, theme, sensitivity });
   settingsRef.current = { mode, theme, sensitivity };
@@ -54,8 +57,16 @@ export function CanvasStage({ engineRef, mode, theme, sensitivity }: CanvasStage
 
       const { mode: m, theme: themeId, sensitivity: sense } = settingsRef.current;
       const audio = engineRef.current;
-      if (audio && audio.source !== "none") audio.sample(snapshot);
-      else snapshot.active = false;
+      if (audio && audio.source !== "none") {
+        audio.sample(snapshot);
+        trackerRef?.current?.push({
+          t: now,
+          bass: snapshot.bass,
+          mid: snapshot.mid,
+          high: snapshot.high,
+          energy: snapshot.energy,
+        });
+      } else snapshot.active = false;
 
       renderer.tick(dt, snapshot.active ? snapshot : null, sense);
       renderer.draw(ctx, cssW, cssH, dt, m, THEMES[themeId], snapshot.active ? snapshot : null);
@@ -64,7 +75,7 @@ export function CanvasStage({ engineRef, mode, theme, sensitivity }: CanvasStage
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [engineRef]);
+  }, [engineRef, trackerRef]);
 
   return <canvas ref={canvasRef} className="absolute inset-0 size-full" aria-hidden="true" />;
 }
